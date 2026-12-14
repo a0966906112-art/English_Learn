@@ -360,13 +360,17 @@
 
   <!-- 分頁 1：每日文章輸入與 AI 自動解析 -->
   <section id="panel-ingest" class="panel active">
+    <div id="fileProtocolWarning" class="alert-banner" style="display:none; background:#fef2f2; border-color:#fecaca; color:#991b1b;">
+      <span>⚠️ 偵測到你正以本機檔案（<code>file://</code>）開啟，部分瀏覽器會攔截外部 API 連線（導致 Failed to fetch）。建議部署至 GitHub Pages 或用本機伺服器開啟。</span>
+    </div>
+
     <div id="apiWarning" class="alert-banner" style="display:none;">
       <span>⚠️ 尚未設定 Gemini API Key，請先貼上 Key 才能啟動自動分析。</span>
       <button class="btn btn-sm" onclick="switchTab('settings')">前往設定 API Key</button>
     </div>
 
     <div class="card">
-      <h2>貼入今日英文文章 <span class="tag">Interactions API · 意元組件 + 精緻化聯想</span></h2>
+      <h2>貼入今日英文文章 <span class="tag">意元組件 + 精緻化聯想自動生成</span></h2>
       <div style="display:flex; gap:10px; margin-bottom:8px; flex-wrap:wrap;">
         <div style="flex:1; min-width:200px;">
           <input type="text" id="customTitle" placeholder="文章標題或主題（選填，留空則由 AI 自動命名）" />
@@ -430,7 +434,7 @@
   <!-- 分頁 4：API Key 設定與資料備份 -->
   <section id="panel-settings" class="panel">
     <div class="card">
-      <h2>Gemini Interactions API 設定 <span class="tag">僅儲存於本機瀏覽器</span></h2>
+      <h2>Gemini API 設定 <span class="tag">僅儲存於本機瀏覽器</span></h2>
       <p style="font-size:0.9rem; color:var(--muted);">
         請輸入你的 Google AI Studio (Gemini) API Key。你的金鑰與所有文章紀錄皆僅保存在此瀏覽器的 <code>localStorage</code> 中，不會傳送至任何第三方伺服器。
       </p>
@@ -443,8 +447,9 @@
         <option value="gemini-3.5-flash">gemini-3.5-flash（深度語意與長難句解析更強）</option>
       </select>
 
-      <div style="margin-top:14px;">
+      <div style="margin-top:14px; display:flex; gap:10px; flex-wrap:wrap;">
         <button class="btn" onclick="saveSettings()">儲存 API 設定</button>
+        <button class="btn btn-outline" id="testConnBtn" onclick="testConnection()">測試 API 連線</button>
       </div>
     </div>
 
@@ -469,7 +474,6 @@
   let db = JSON.parse(localStorage.getItem(DB_KEY) || '{"articles":[],"chunks":[]}');
   let cfg = JSON.parse(localStorage.getItem(CFG_KEY) || '{"apiKey":"","model":"gemini-3.5-flash-lite"}');
 
-  // 若舊設定殘留已停用的 gemini-2.5-flash，自動切換為 gemini-3.5-flash-lite
   if (!cfg.model || cfg.model.includes('2.5')) {
     cfg.model = 'gemini-3.5-flash-lite';
   }
@@ -479,6 +483,9 @@
   let archiveMode = 'articles';
 
   function init() {
+    if (window.location.protocol === 'file:') {
+      document.getElementById('fileProtocolWarning').style.display = 'flex';
+    }
     document.getElementById('apiKeyInput').value = cfg.apiKey || '';
     document.getElementById('modelSelect').value = cfg.model;
     checkApiWarning();
@@ -501,6 +508,34 @@
     checkApiWarning();
     alert('API 設定已儲存！現在可以貼入文章開始全自動解析了。');
     switchTab('ingest');
+  }
+
+  async function testConnection() {
+    const key = document.getElementById('apiKeyInput').value.trim();
+    const model = document.getElementById('modelSelect').value;
+    if (!key) return alert('請先輸入 API Key！');
+
+    const btn = document.getElementById('testConnBtn');
+    btn.disabled = true;
+    btn.textContent = '測試中...';
+    try {
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(key)}`;
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          contents: [{ parts: [{ text: 'Reply with OK' }] }]
+        })
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error?.message || `HTTP ${res.status}`);
+      alert('✅ 連線成功！模型回應正常，可以開始使用。');
+    } catch (err) {
+      alert('❌ 連線失敗：' + err.message + (window.location.protocol === 'file:' ? '\n\n提示：你目前是直接雙擊開啟 file:// 本機檔案，請改用 GitHub Pages 或本機 HTTP 伺服器開啟。' : ''));
+    } finally {
+      btn.disabled = false;
+      btn.textContent = '測試 API 連線';
+    }
   }
 
   function updateStats() {
@@ -529,26 +564,6 @@
       "Many people take their daily habits for granted, unaware of how small routines shape their long-term success. When we step out of our comfort zone, our brain forms new neural pathways to adapt to unfamiliar challenges. Instead of cramming information all at once, spacing out your practice allows memories to consolidate naturally over time.";
   }
 
-  // 從 Interactions API 回應中取出文字輸出
-  function extractInteractionText(data) {
-    if (typeof data.output_text === 'string' && data.output_text.trim()) {
-      return data.output_text;
-    }
-    const items = Array.isArray(data.outputs) ? data.outputs : (Array.isArray(data.steps) ? data.steps : []);
-    for (let i = items.length - 1; i >= 0; i--) {
-      const item = items[i];
-      if (item && typeof item.text === 'string' && item.text.trim()) {
-        return item.text;
-      }
-      if (item && Array.isArray(item.content)) {
-        const txtPart = item.content.find(p => p && typeof p.text === 'string');
-        if (txtPart) return txtPart.text;
-      }
-    }
-    throw new Error('Interactions API 回應中未找到文字內容');
-  }
-
-  // 清理可能的 ```json 圍欄後解析 JSON
   function parseModelJSON(rawText) {
     const cleaned = rawText
       .replace(/^```(?:json)?\s*/i, '')
@@ -557,7 +572,7 @@
     return JSON.parse(cleaned);
   }
 
-  // ===== 呼叫 Gemini Interactions API 自動解析並歸檔 =====
+  // ===== 呼叫 Gemini generateContent API 自動解析並歸檔 =====
   async function analyzeAndSave() {
     if (!cfg.apiKey) {
       alert('請先在「API 與備份」分頁設定 Gemini API Key！');
@@ -597,30 +612,30 @@
 ${text}`;
 
     try {
-      const endpoint = `[https://generativelanguage.googleapis.com/v1beta/interactions?key=$](https://generativelanguage.googleapis.com/v1beta/interactions?key=$){encodeURIComponent(cfg.apiKey)}`;
+      const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${cfg.model}:generateContent?key=${encodeURIComponent(cfg.apiKey)}`;
       const res = await fetch(endpoint, {
         method: 'POST',
         headers: {
-          'Content-Type': 'application/json',
-          'x-goog-api-key': cfg.apiKey
+          'Content-Type': 'application/json'
         },
         body: JSON.stringify({
-          model: cfg.model,
-          input: prompt,
-          store: false,
-          response_format: {
-            type: 'text',
-            mime_type: 'application/json'
+          contents: [{ parts: [{ text: prompt }] }],
+          generationConfig: {
+            temperature: 0.4,
+            responseMimeType: 'application/json'
           }
         })
       });
 
       const data = await res.json();
       if (!res.ok) {
-        throw new Error(data.error?.message || 'Interactions API 請求失敗，請檢查 API Key 或模型設定');
+        throw new Error(data.error?.message || `API 請求失敗 (HTTP ${res.status})`);
       }
 
-      const rawOutput = extractInteractionText(data);
+      const rawOutput = data.candidates?.[0]?.content?.parts?.[0]?.text;
+      if (!rawOutput) {
+        throw new Error('模型未回傳文字內容，請重試一次。');
+      }
       const parsed = parseModelJSON(rawOutput);
 
       const now = Date.now();
@@ -661,7 +676,11 @@ ${text}`;
       document.getElementById('customTitle').value = '';
 
     } catch (err) {
-      alert('解析發生錯誤：' + err.message);
+      let extra = '';
+      if (err.message === 'Failed to fetch') {
+        extra = '\n\n可能原因：\n1. 你目前直接雙擊本機檔案 (file://) 開啟，瀏覽器阻擋了網路請求，請上傳到 GitHub Pages 或改用本機伺服器開啟。\n2. 網路連線異常或 API Key 含有多餘空白。';
+      }
+      alert('解析發生錯誤：' + err.message + extra);
     } finally {
       btn.disabled = false;
       btn.innerHTML = '✨ AI 自動分析並存檔';
